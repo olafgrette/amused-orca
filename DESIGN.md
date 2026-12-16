@@ -6,7 +6,16 @@ The [Rust provider](README.md) implements this contract. The Python probe remain
 
 ## Scope review
 
-The routine workflow is to check a wake, brief a coordinator and route alerts to a project chat. Ten tools cover it. The [private broker tests](tests/acceptance.py) exercise all 19 tools. Catalog synchronization confirms registration. It cannot establish which tools were called or which mutations Orca authorized. The three state tables contain no call history. This revision preserves the public catalog and delivery rules.
+Ten tools cover monitoring, coordinator input and routing. The operator reported the following use of the 19 published tools. Counts refer to distinct tools. The provider keeps no invocation history, so use by other callers is unknown. The [private broker tests](tests/acceptance.py) exercise all 19 separately.
+
+| Reported use | Count | Tools |
+| --- | ---: | --- |
+| Production | 7 | `orca.status`, `orca.alerts.list`, `orca.worktree.list`, `orca.subscriptions.list`, `orca.agents.list` (filtered), `orca.agent.read`, `orca.agent.send` |
+| Live acceptance only | 3 | `orca.subscribe`, `orca.unsubscribe`, `orca.ack` |
+| Failed acceptance probe only | 1 | `orca.orchestration.send` returned `no_active_sender_terminal` |
+| No reported live use | 8 | `orca.agent.launch`, `orca.worktree.create`, `orca.orchestration.inbox`, `orca.orchestration.ask`, `orca.orchestration.reply`, `orca.orchestration.gate_list`, `orca.orchestration.gate_create`, `orca.orchestration.gate_resolve` |
+
+Keep the seven production tools and the three routing and acknowledgement actions. The following recommendations leave the current catalog and delivery rules unchanged.
 
 | Area | Recommendation | Evidence and tradeoff |
 | --- | --- | --- |
@@ -19,7 +28,7 @@ The routine workflow is to check a wake, brief a coordinator and route alerts to
 | Offline and trial paths | Keep shadow, alerts and ack | Shadow seeds the baseline and supports offline ack transfer. A live trial uses ordinary delivery with a separate directory and config. |
 | Configuration and SQLite | Keep four keys and three tables | Tests override polling and the cap. Routes, open alerts and the last good sample serve distinct purposes after restart. |
 | Seven orchestration wrappers | Recommend removal pending approval | The [live send](#orchestration-identity) failed without a sender. Named reads could still serve Run owners. Removing these tools changes the public catalog. |
-| Launch and worktree creation | Keep pending confirmation of use | Stub tests verify arguments. Direct CLI launches give no evidence of provider calls. |
+| Launch and worktree creation | Candidates for removal pending approval | Neither saw reported live use. Removing both would leave new workspace and agent setup to the CLI. |
 | Python probe | Candidate for retirement | It established the original sampling evidence. Shadow now tests the production rules, but the probe still offers a counts-only check without SQLite. |
 
 ## Sampling and state
