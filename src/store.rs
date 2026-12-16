@@ -25,6 +25,9 @@ pub struct Notice {
     pub reminder: bool,
     pub snapshot: bool,
     pub leaked: bool,
+    // Only queued notices can be deferred by the hourly fuse.
+    #[serde(skip)]
+    pub deferred: bool,
 }
 
 impl Notice {
@@ -41,6 +44,7 @@ impl Notice {
             reminder: false,
             snapshot: false,
             leaked: false,
+            deferred: false,
         }
     }
 
@@ -260,8 +264,7 @@ pub struct Store {
     sequence: u64,
     pub last_good_ms: Option<i64>,
     pub health: &'static str,
-    retiring: BTreeSet<String>,
-    shadow: bool,
+    pub shadow: bool,
 }
 
 impl Store {
@@ -316,7 +319,6 @@ impl Store {
             sequence: 0,
             last_good_ms: None,
             health: "starting",
-            retiring: BTreeSet::new(),
         })
     }
 
@@ -386,13 +388,6 @@ impl Store {
             self.health = "incomplete_snapshot";
             return Ok(());
         }
-        let retiring = self
-            .data
-            .routes
-            .keys()
-            .filter(|id| view.trees.get(*id).is_none_or(|t| t.archived))
-            .cloned()
-            .collect();
         let mut data = self.data.clone();
         for (id, route) in &mut data.routes {
             if let Some(tree) = view.trees.get(id) {
@@ -403,7 +398,6 @@ impl Store {
         self.commit(data)?;
         self.health = "ready";
         self.last_good_ms = Some(now);
-        self.retiring = retiring;
         self.enqueue(events);
         self.retire()
     }
@@ -447,6 +441,24 @@ impl Store {
             self.sequence += 1;
             self.pending.insert(self.sequence, event);
         }
+    }
+
+    // Keep the summary marker with each pending event across retries and reroutes.
+    pub fn batch(&mut self, dest: &str, cutoff: u64, capped: bool) -> (Vec<u64>, Vec<Notice>) {
+        let mut ids = Vec::new();
+        let mut events = Vec::new();
+        for (&id, n) in self.pending.range_mut(..=cutoff) {
+            if self.data.destination(&n.tree, &self.cfg) != dest {
+                continue;
+            }
+            if capped {
+                n.deferred = true;
+            } else {
+                ids.push(id);
+                events.push(n.clone());
+            }
+        }
+        (ids, events)
     }
 
     pub fn subscribe(&mut self, id: &str, session: &str) -> Result<usize> {
@@ -501,16 +513,21 @@ impl Store {
     }
 
     pub fn retire(&mut self) -> Result<()> {
-        if self.retiring.is_empty() {
+        // Only a complete observation confirms removal. A pending final
+        // wake keeps its route until delivery, including across retries.
+        let (Some(_), Some(view)) = (self.last_good_ms, &self.data.view) else {
+            return Ok(());
+        };
+        let finished = |k: &String| {
+            view.trees.get(k).is_none_or(|t| t.archived)
+                && !self.pending.values().any(|n| &n.tree == k)
+        };
+        if !self.data.routes.keys().any(finished) {
             return Ok(());
         }
         let mut data = self.data.clone();
-        data.routes.retain(|k, _| {
-            !self.retiring.contains(k) || self.pending.values().any(|n| &n.tree == k)
-        });
-        self.commit(data)?;
-        self.retiring.retain(|k| self.data.routes.contains_key(k));
-        Ok(())
+        data.routes.retain(|k, _| !finished(k));
+        self.commit(data)
     }
 
     pub fn acknowledge(&mut self, code: Option<&str>, chat: Option<&str>) -> Result<usize> {

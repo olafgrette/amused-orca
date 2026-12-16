@@ -333,7 +333,11 @@ async fn same_tick_coalescing_done_unread_and_hostile_question() {
     observe(&mut s, tree("t", vec![agent("x", "working", None)]), NOW);
     let mut t = tree(
         "t",
-        vec![agent("x", "done", None), agent("p", "blocked", None)],
+        vec![
+            agent("x", "done", None),
+            agent("p", "blocked", None),
+            agent("y", "done", None),
+        ],
     );
     t["unread"] = json!(true);
     t["agents"][1]["lastAssistantMessage"] = json!(format!(
@@ -349,8 +353,9 @@ async fn same_tick_coalescing_done_unread_and_hostile_question() {
     let body = &sent[0].1;
     assert!(!body.contains(['<', '@', '\u{202e}', '\u{60}']));
     let rows = records(body);
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
     assert!(rows.iter().any(|v| v["kinds"] == json!(["done", "unread"])));
+    assert!(rows.iter().any(|v| v["kind"] == "done"));
     let q = rows.iter().find_map(|v| v["question"].as_str()).unwrap();
     assert!((250..=256).contains(&q.len()));
     assert!(!q.contains('\n'));
@@ -404,7 +409,7 @@ async fn retries_preserve_route_until_chat_specific_failure() {
 }
 
 #[tokio::test]
-async fn fuse_collapses_then_follows_current_destination() {
+async fn fuse_collapses_at_next_hour() {
     let (_dir, mut s) = fixture();
     s.cfg.fuse_wakes_per_chat_hour = 1;
     observe(&mut s, waiting(), NOW);
@@ -424,6 +429,66 @@ async fn fuse_collapses_then_follows_current_destination() {
     assert_eq!(sent.len(), 2);
     assert!(sent[1].1.contains("Hourly summary"));
     assert_eq!(records(&sent[1].1).len(), 3);
+}
+
+#[tokio::test]
+async fn deferred_question_follows_route_and_retry_without_marking_later_wakes() {
+    let (_dir, mut s) = fixture();
+    s.cfg.fuse_wakes_per_chat_hour = 1;
+    observe(&mut s, waiting(), NOW);
+    let app = App::new(s);
+    let mock = Mock::default();
+    let mut fuse = Fuse::default();
+    fuse.flush(&app, &mock, NOW).await.unwrap();
+
+    let mut changed = waiting();
+    changed["agents"][0]["lastAssistantMessage"] = json!("Another question?");
+    observe(&mut app.store(), changed, NOW + 1);
+    fuse.flush(&app, &mock, NOW + 1).await.unwrap();
+    assert_eq!(mock.sent.borrow().len(), 1);
+    assert_eq!(subscribe(&mut app.store(), A), 1);
+    *mock.bad.borrow_mut() = Some((A.into(), Failure::Retry));
+    fuse.flush(&app, &mock, NOW + 2).await.unwrap();
+    fuse.flush(&app, &mock, NOW + 3).await.unwrap();
+    assert!(app.store().pending.is_empty());
+
+    observe(&mut app.store(), waiting(), NOW + 3_600_000);
+    fuse.flush(&app, &mock, NOW + 3_600_000).await.unwrap();
+    let sent = mock.sent.borrow();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[1].0, A);
+    assert!(sent[1].1.contains("Hourly summary"));
+    let rows = records(&sent[1].1);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["snapshot"], true);
+    assert_eq!(rows[0]["question"], "Another question?");
+    assert!(!sent[2].1.contains("Hourly summary"));
+}
+
+#[tokio::test]
+async fn archived_route_survives_failed_delivery_and_confirmed_removal() {
+    let (_dir, mut s) = fixture();
+    observe(&mut s, waiting(), NOW);
+    subscribe(&mut s, A);
+    s.pending.clear();
+    let mut t = tree("t", vec![agent("p", "done", None)]);
+    t["isArchived"] = json!(true);
+    observe(&mut s, t, NOW + 1);
+    let app = App::new(s);
+    let mock = Mock::default();
+    let mut fuse = Fuse::default();
+    *mock.bad.borrow_mut() = Some((A.into(), Failure::Retry));
+    fuse.flush(&app, &mock, NOW + 2).await.unwrap();
+    app.store()
+        .observe(parse(&page(vec![])), Some(&BTreeSet::new()), NOW + 3)
+        .unwrap();
+    assert_eq!(app.store().data.routes.len(), 1);
+    fuse.flush(&app, &mock, NOW + 4).await.unwrap();
+    let sent = mock.sent.borrow();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, A);
+    assert_eq!(records(&sent[0].1)[0]["kind"], "done");
+    assert!(app.store().data.routes.is_empty());
 }
 
 #[tokio::test]

@@ -95,7 +95,8 @@ async fn sample(app: &App, listing: &mut Listing, refresh: bool) -> Result<()> {
     }
 }
 
-async fn sampler(app: &App, shadow: bool) -> Result<()> {
+async fn sampler(app: &App) -> Result<()> {
+    let shadow = app.store().shadow;
     let mut tick = time::interval(Duration::from_secs(app.cfg.poll_seconds));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut listing = Listing::default();
@@ -161,44 +162,41 @@ async fn broker(app: Arc<App>, socket: &Path) -> Result<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    const USAGE: &str = "usage: amused-orca [--shadow | --alerts | --ack CODE] CONFIG.toml";
+    let open = |path: &str, shadow| {
+        let dir = PathBuf::from(env::var_os("STATE_DIRECTORY").context("set STATE_DIRECTORY")?);
+        let cfg = Config::load(Path::new(path))?;
+        Store::open(&dir, cfg, shadow).context("open or lock provider state")
+    };
     let args: Vec<_> = env::args().skip(1).collect();
-    let (path, mode, code) = match args.as_slice() {
+    match args.as_slice() {
         [arg] if arg == "--help" => {
-            println!("usage: amused-orca [--shadow | --alerts | --ack CODE] CONFIG.toml");
+            println!("{USAGE}");
             println!(
                 "Set STATE_DIRECTORY to a private directory. Only a bare config path connects to AMuseD."
             );
-            return Ok(());
         }
-        [p] if !p.starts_with('-') => (p, "live", None),
-        [m, p] if matches!(m.as_str(), "--shadow" | "--alerts") => (p, m.as_str(), None),
-        [m, c, p] if m == "--ack" => (p, m.as_str(), Some(c.as_str())),
-        _ => bail!("usage: amused-orca [--shadow | --alerts | --ack CODE] CONFIG.toml"),
-    };
-    let dir = PathBuf::from(env::var_os("STATE_DIRECTORY").context("set STATE_DIRECTORY")?);
-    let cfg = Config::load(Path::new(path))?;
-    let mut store =
-        Store::open(&dir, cfg, mode == "--shadow").context("open or lock provider state")?;
-    if mode == "--alerts" {
-        println!("{}", store.data.alerts(None, &store.cfg));
-        return Ok(());
-    }
-    if let Some(code) = code {
-        ensure!(
-            store.acknowledge(Some(code), None)? == 1,
+        [m, p] if m == "--alerts" => {
+            let store = open(p, false)?;
+            println!("{}", store.data.alerts(None, &store.cfg));
+        }
+        [m, code, p] if m == "--ack" => ensure!(
+            open(p, false)?.acknowledge(Some(code), None)? == 1,
             "unknown or already acknowledged code"
-        );
-        return Ok(());
+        ),
+        [m, p] if m == "--shadow" => sampler(&App::new(open(p, true)?)).await?,
+        [p] if !p.starts_with('-') => {
+            let app = Arc::new(App::new(open(p, false)?));
+            let socket =
+                env::var_os("AMUSED_SOCKET").unwrap_or_else(|| "/run/amused/control.sock".into());
+            tokio::select! {
+                result=sampler(&app)=>result?,
+                result=broker(app.clone(),Path::new(&socket))=>result?,
+            }
+        }
+        _ => bail!("{USAGE}"),
     }
-    let app = Arc::new(App::new(store));
-    if mode == "--shadow" {
-        return sampler(&app, true).await;
-    }
-    let socket = env::var_os("AMUSED_SOCKET").unwrap_or_else(|| "/run/amused/control.sock".into());
-    tokio::select! {
-        result=sampler(&app,false)=>result,
-        result=broker(app.clone(),Path::new(&socket))=>result,
-    }
+    Ok(())
 }
 
 #[cfg(test)]

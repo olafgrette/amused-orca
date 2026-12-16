@@ -10,10 +10,14 @@ use amused_sdk::{
     RpcError,
 };
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 use tokio::time::timeout;
 
-pub fn catalog() -> ProviderDescription {
+// Advertise and validate against the same fixed schema.
+static CATALOG: LazyLock<ProviderDescription> = LazyLock::new(|| {
     let mut catalog = ProviderDescription::default();
     let mut add = |name: &str, desc: &str, required: &str, optional: &str| {
         let mut spec = CommandSpec::new(desc);
@@ -163,12 +167,11 @@ pub fn catalog() -> ProviderDescription {
         "timeout_ms",
     );
     catalog
-}
+});
 
 const INVALID: &str = "invalid_arguments";
 fn validate(command: &str, args: &Value) -> Result<()> {
-    let catalog = catalog();
-    let spec = catalog.commands.get(command).ok_or("unknown_command")?;
+    let spec = CATALOG.commands.get(command).ok_or("unknown_command")?;
     let obj = args.as_object().ok_or(INVALID)?;
     if spec.required.keys().any(|k| !obj.contains_key(k)) {
         return Err(INVALID);
@@ -211,7 +214,7 @@ impl Provider for Service {
         &self,
         _: Client,
     ) -> BoxFuture<'_, std::result::Result<ProviderDescription, RpcError>> {
-        Box::pin(async { Ok(catalog()) })
+        Box::pin(async { Ok(CATALOG.clone()) })
     }
     fn invoke(
         &self,
@@ -358,16 +361,16 @@ async fn execute(app: &App, chat: &impl Chat, name: &str, a: &Value) -> Result<V
                 .ok_or("no_snapshot")?
                 .resolve(selector)?
                 .to_owned();
-            if subscribe {
+            let result = if subscribe {
                 let dest = s("session_id");
                 let count = store.subscribe(&id, dest).map_err(|_| "storage_error")?;
-                app.wake.notify_one();
-                Ok(json!({"worktree":selector,"session_id":dest,"snapshot_count":count}))
+                json!({"worktree":selector,"session_id":dest,"snapshot_count":count})
             } else {
                 store.unsubscribe(&id).map_err(|_| "storage_error")?;
-                app.wake.notify_one();
-                Ok(json!({"worktree":selector,"session_id":default}))
-            }
+                json!({"worktree":selector,"session_id":default})
+            };
+            app.wake.notify_one();
+            Ok(result)
         }
         _ => wrapper(name, a).await,
     }

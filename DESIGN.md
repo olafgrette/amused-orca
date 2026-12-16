@@ -4,6 +4,24 @@
 
 The [Rust provider](README.md) implements this contract. The Python probe remains a separate read-only diagnostic. See [source comparison](#event-source-comparison) and [local evidence](#local-evidence).
 
+## Scope review
+
+The routine workflow is to check a wake, brief a coordinator and route alerts to a project chat. Ten tools cover it. The [private broker tests](tests/acceptance.py) exercise all 19 tools. Catalog synchronization confirms registration. It cannot establish which tools were called or which mutations Orca authorized. The three state tables contain no call history. This revision preserves the public catalog and delivery rules.
+
+| Area | Recommendation | Evidence and tradeoff |
+| --- | --- | --- |
+| Five monitoring reads | Keep status, worktree list, agent list, agent read and alert list | The [wake procedure](skills/amused-orca/SKILL.md) checks current state, identifies the coordinator and lets the recipient inspect clipped questions. |
+| Briefing | Keep agent send | The operator reported sending input through the provider. The private broker verified queue and steer arguments. |
+| Routing | Keep subscribe, unsubscribe and subscriptions list | The private broker verified exclusive delivery. Listing distinguishes explicit subscriptions from the effective destination. Use the last complete sample and pending delivery to decide when to retire a route. |
+| Snapshots | Keep on subscribe | A new destination could otherwise wait hours. Resubscribing can resend acknowledged questions. In an isolated test, an ack before delivery canceled a snapshot merged into a queued reminder. |
+| Acknowledgements | Keep ack by code, scoped ack-all and reminders | The private broker exercised both forms and the shadow handoff. The [state tests](src/tests.rs) check cancellation and the four-hour boundary. |
+| Hourly fuse | Keep the cap, simplify bookkeeping | A synthetic burst exercised collapse. Mark the queued notice itself so the summary follows retries and reroutes. |
+| Offline and trial paths | Keep shadow, alerts and ack | Shadow seeds the baseline and supports offline ack transfer. A live trial uses ordinary delivery with a separate directory and config. |
+| Configuration and SQLite | Keep four keys and three tables | Tests override polling and the cap. Routes, open alerts and the last good sample serve distinct purposes after restart. |
+| Seven orchestration wrappers | Recommend removal pending approval | The [live send](#orchestration-identity) failed without a sender. Named reads could still serve Run owners. Removing these tools changes the public catalog. |
+| Launch and worktree creation | Keep pending confirmation of use | Stub tests verify arguments. Direct CLI launches give no evidence of provider calls. |
+| Python probe | Candidate for retirement | It established the original sampling evidence. Shadow now tests the production rules, but the probe still offers a counts-only check without SQLite. |
+
 ## Sampling and state
 
 Lock `orca.lock` in the private `STATE_DIRECTORY` before sampling. Use `state.sqlite3` beside it. Use `Connection::connect_provider` on `AMUSED_SOCKET` (default `/run/amused/control.sock`) for commands, side-chat lookup and sends. Reconnect on broker exit while sampling continues. AMuseD supplies no originating chat, so callers pass destination UUIDs explicitly.
@@ -28,8 +46,8 @@ SQLite stores three things.
 | State | Contents |
 | --- | --- |
 | Routes | Worktree instance → one side-chat UUID. No row means default. |
-| Open episodes | Subject, kind, fingerprint, short code, ack flag and next reminder time. |
-| Last good baseline | Tree and pane identities, last states, update times, finish markers, unread spell flags and runtime reachability. |
+| Open episodes | Subject, kind, fingerprint, short code, ack flag and next reminder time. Includes runtime outages. |
+| Last good baseline | Tree and pane identities, last states, update times, finish markers and unread spell flags. |
 
 ## Wake events
 
