@@ -119,7 +119,7 @@ Call the CLI directly with typed arguments. Long calls accept `timeout_ms`, boun
 
 ## Orchestration identity
 
-**Keep the service independent of any coordinator.** Use `orca.agent.send` for intentional input to a structured chat. For inter-agent mail, test a dedicated Orca terminal running a small helper before adding sender support. The provider has no verified sender of its own. Do not accept `from` from a gadget caller, pick a focused pane or copy another agent’s environment.
+**Keep the service independent of any coordinator.** Use `orca.agent.send` for intentional input to a structured chat. A dedicated Orca terminal exchanged orchestration mail with a chat while both were live. The standalone provider still has no verified sender of its own. Keep the helper experimental until reply handling across terminal loss is understood.
 
 ### Evidence on Orca 1.4.308
 
@@ -145,7 +145,15 @@ For comparison, run the same commands with the native environment inside a manag
 | Clean process with that shell’s `--from` or `--terminal` for peek | Absent | `runId: null` | `run_required` | Success |
 | Same explicit handle after close | Absent | `runId: null` | `run_required` | Success |
 
-After close the handle was absent from `terminal list`. `terminal show` reported `connected:false`, `writable:false` and `operator_close`. A successful read with a handle proves neither liveness nor write authority. No Run was bound or taken over. No mail was sent from the shell.
+After close the handle was absent from `terminal list`. `terminal show` reported `connected:false`, `writable:false` and `operator_close`. A successful read with a handle proves neither liveness nor write authority. This first probe only read state.
+
+### Live round trip
+
+A clean process used `terminal create --worktree … --command … --environment local --json` to start a one-shot helper in a disposable tree. The helper checked its inherited `ORCA_TERMINAL_HANDLE` against the returned handle. It verified the tree and the sole receiving chat in a complete `worktree ps` sample. Both mailboxes started empty. All calls targeted the local runtime.
+
+1. **Delivery.** The helper ran `orchestration send --to orca_session_id:… --subject … --body-file -` with no caller, type or Run override. The receiver’s scoped inbox held one `status` message. The ID matched the receipt, the sender matched the helper terminal and the subject and body matched the test data. The same content appeared in `agent read`.
+2. **Reply.** A separate clean process used `agent send` to ask the receiver to reply. The chat ran `orchestration reply --id … --body …` under its own identity. The helper’s `orchestration check --peek` returned one reply from that chat with the expected body. The reply ID matched the chat’s result. In `orchestration inbox --terminal <own-handle> --full`, its `thread_id` matched the original message ID. Both records showed `run_unbound` and `current_delivery`. The test required no Run binding and establishes no automatic response to status mail.
+3. **Close.** After closing the helper terminal and removing the tree, a scoped inbox read by the old handle still returned the stored reply. The reply arrived **before** close. Delivery after close, identity reuse and survival across a runtime restart remain unverified.
 
 ### How the caller is selected
 
@@ -155,25 +163,40 @@ Checked `agent-context --json`, the help for each wrapper, and the installed CLI
 - **Terminal.** Otherwise the CLI considers an explicit handle and then `ORCA_TERMINAL_HANDLE`. A shell without either can reach `terminal.resolveActive` with `requireUnambiguous` through `terminals/terminal-selector.js`. A structured session without its own identity can refuse inference. The service must never depend on which workspace happens to be active.
 - **Sender versus target.** `orchestration/messages/message-send-handler.js` resolves `from` separately from `to`. A terminal handle, chat address, `run:`, `dispatch:`, bot or group can name a destination. None registers the service as a sender. No public service registration or claim command appeared in the CLI registry. Creating a Run already requires a caller. Orca’s internal background notifications do not provide a general sender API.
 - **One-way mail.** The bundled `orca-cli` guide says ordinary mail between agents requires no Task or Run. Use a terminal handle for a terminal agent and a session address for a chat. The current wrapper omits `--type`, so a direct send defaults to `status`. A receipt proves storage only. A terminal-only mailbox can lose mail on close. Waking a recipient for action would need a separate choice of message type.
-- **Chat input.** `agents/agent-send-wait.js` calls `agent.send` with the target ID, text and optional `now`. The runtime submits user input to that chat. This path has no orchestration `from` field. It cannot deliver terminal mail, reply to a mail ID or resolve a gate. Acceptance confirms admission only. In a disposable chat, `--now` left a structured question pending. A clean service send to a live chat still needs a separate test.
+- **Chat input.** `agents/agent-send-wait.js` calls `agent.send` with the target ID, text and optional `now`. The runtime submits user input to that chat. This path has no orchestration `from` field. It cannot deliver terminal mail, reply to a mail ID or resolve a gate. The round trip confirmed that a clean process can prompt a live chat. In a separate test, `--now` left a structured question pending.
 - **Run and message scope.** `inbox --terminal run:R` and `gate-list --run R` select reads without binding the service. The runtime checks the original message for replies and the current Run and target task or gate for gate changes. Permission to send ordinary mail would not imply authority to answer a question or change another Run. Provider ask, reply and gate writes have only been tested against a stub CLI.
 
-### Options and next decision
+### Options
 
 | Option | Benefit | Limit |
 | --- | --- | --- |
 | Keep chat input and named reads | No new process or session lifecycle | Cannot originate orchestration mail reliably |
 | Pass a stored terminal handle to `--from` | Small CLI change | Stale handles passed the read checks. A stored string cannot establish ownership. Reject this approach. |
-| Dedicated terminal helper | Runs the CLI in its own Orca launch context. No coordinator identity is shared. | Needs a visible terminal, explicit lifetime management and a tested mailbox. Plain shell writes are unproven. |
+| Dedicated terminal helper | Verified a status send and a correlated reply using only the terminal’s own launch context | Needs a live terminal. Reply continuity after replacement is unknown. |
 | Dedicated managed agent or bot | Orca owns a real session that can receive replies | Adds model cost and an autonomous actor. Bot creation requires owner acceptance. It has no automatic authority over other Runs. |
 | Plugin worker | The documented host API can create terminals and launch agents | No documented mail sender API. `terminal.sendText` types input. The plugin service was unavailable in the tested runtime. |
 | Private runtime IPC | The installed server exposes `orchestration.callerShow`, `orchestration.sessionAddress` and `orchestration.send` | Caller inspection and address lookup do not issue identities. The send handler still resolves caller, pane and Run context. Private protocol and upgrade costs remain. No direct socket calls were made. |
 
-**Recommended next experiment, subject to operator approval.** Use a fresh disposable workspace, an explicitly named helper terminal and a disposable receiving agent. First send a single local status message from inside that terminal, without `--from`. Compare its receipt with the sender and body observed by the recipient. Check a reply to the helper separately. No production code or Run binding is needed for this test.
+### Proposed opt-in terminal helper
 
-If that exchange works, run a fixed helper command in the terminal. Pass typed requests over a private local socket and message bodies on stdin. Keep the terminal’s own context inside the helper. Never interpolate tool input into shell commands. Do not relay mail into a user chat by default.
+The current provider calls the CLI directly. The following extension would leave sampling, alerts, SQLite, chat input and Run tools independent of the helper.
 
-Close the terminal and restart the provider. Require a disconnected helper to fail before sending, even if a prior handle still resolves. Test a fresh helper after a runtime restart in an isolated profile. If a shell cannot own this exchange, keep the current tools and request a supported service identity upstream. A managed agent, automatic Run binding or a change to the sender model needs a separate decision.
+**Start and ownership.** The operator selects a stable worktree by identity and starts a fixed helper command in a dedicated Orca terminal there. Keep its launch environment inside that process. Never import it into systemd, infer a focused sender, accept a caller-supplied handle or use `--from`. Require one helper lock and a Unix socket (0600) under `$XDG_RUNTIME_DIR/amused-orca/` (0700). Both peers check the UID with `SO_PEERCRED`. This assumes a trusted local account. Only the lock holder may remove a stale socket.
+
+**Identity.** Generate a fresh in-memory generation ID per helper start. On handshake and before each send, verify the inherited terminal is connected, writable, in the selected local tree and unbound to a Run. Reject missing or ambiguous identity. Expose availability and generation through `orca.status`. Keep terminal handles and generations out of persistent provider state. An ID lets a caller detect replacement and conveys no authority.
+
+**Send.** With the extension enabled, require the current `sender_generation` on `orca.orchestration.send`. Initially support only direct status mail to one verified local unbound coordinator chat (`orca_session_id:…`). Reject other destinations. Serialize bounded requests with a deadline inside the invocation timeout. Pass validated arguments as a fixed CLI argument vector and the body on stdin. Return the generation and message ID immediately. Never wait for a reply in a gadget slot. Leave ask, reply and gate mutations outside the helper.
+
+**Read replies.** The existing `orca.orchestration.inbox` requires a Run, so it cannot retrieve this exchange. Add a mutually exclusive form such as `{"sender_generation":"G","limit":10}`. The helper reads only its own inbox with `--terminal <own-handle> --full`. Return bounded records with message ID, thread ID, sender, type and body as untrusted data. Match the expected peer and original thread ID. A limited page can omit older replies. Never consume mail, forward it to a side chat automatically or treat a reply as a command.
+
+| Failure or change | Behavior |
+| --- | --- |
+| Provider or broker restarts | Reconnect to the living helper, repeat the handshake and verify the generation. Do not replay sends. |
+| Helper lost before dispatch, identity changes or runtime disconnects | Report `sender_unavailable` and stop helper requests. Never fall back to a focused pane or chat input. Retire the helper on loss of terminal identity or runtime connection. Require explicit launch and selection of a fresh generation. |
+| Deadline or disconnect after dispatch without a receipt | Report `outcome_unknown` if the caller is still connected. Inspect the recipient’s inbox before any retry. A lost client response has the same risk. |
+| Planned stop or rollback | Stop admitting sends, drain in-flight calls, check outstanding replies, then stop the helper and disable the extension. A new generation starts with no claim on earlier threads. |
+
+**Release condition.** Test disconnects before and after dispatch, mismatched peers, stale generations and provider reconnects with a private broker. In an isolated Orca profile, delay a reply until after terminal close, then test a replacement terminal and a runtime restart. Verify which mailbox receives the reply and whether the sender can recover it. Disabling the helper cannot redirect outstanding replies. If recovery fails, require an explicit live-session-only contract or a supported durable Orca identity before rollout.
 
 ## Event source comparison
 
