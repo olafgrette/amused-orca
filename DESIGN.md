@@ -119,7 +119,13 @@ Call the CLI directly with typed arguments. Long calls accept `timeout_ms`, boun
 
 ## Orchestration identity
 
-Run these read-only checks outside a managed session. Keep status output limited to field presence and error codes.
+**Keep the service independent of any coordinator.** Use `orca.agent.send` for intentional input to a structured chat. For inter-agent mail, test a dedicated Orca terminal running a small helper before adding sender support. The provider has no verified sender of its own. Do not accept `from` from a gadget caller, pick a focused pane or copy another agent’s environment.
+
+### Evidence on Orca 1.4.308
+
+The [CLI adapter](src/cli.rs) starts in the login home, targets the local runtime and clears inherited Orca context. Worktree and agent reads succeeded there. A live `orca.orchestration.send` through AMuseD to a disposable chat returned `error.code = no_active_sender_terminal`. The outer invocation completed, but the mail did not go out. The CLI resolves the sender before issuing the send RPC. This failure tells us nothing about whether the runtime would allow a particular identified sender.
+
+Reproduce the clean-process reads without printing addresses or message bodies.
 
 ```bash
 cd "$HOME"
@@ -129,9 +135,45 @@ for cmd in status 'orchestration run-current' 'orchestration gate-list'; do
 done
 ```
 
-**Verified on 1.4.308.** Status succeeded with no caller. Both orchestration reads exited 1 with `no_active_sender_terminal`. Local ps, agent list and worktree list succeeded. Gate-list help says an explicit Run can be inspected without binding. The wrapper passes `--run`.
+For comparison, run the same commands with the native environment inside a managed chat and inside a newly created disposable shell. For the external case, use only the handle returned by your own `terminal create`. Repeat the reads after `terminal close`. Use `check --peek` only for the disposable mailbox. Plain `check` can consume mail.
 
-An isolated trial of `orca.orchestration.send` to a disposable chat also returned `no_active_sender_terminal`. The service cannot rely on an implicit sender. Ask, reply and gate mutations have only been tested with a stub CLI. See the [runbook](README.md#deploy-runbook).
+| Caller and arguments | `status` caller | `run-current` | `gate-list` without Run | `check --peek` |
+| --- | --- | --- | --- | --- |
+| Clean process | Absent | `no_active_sender_terminal` | `no_active_sender_terminal` | Skipped |
+| Managed chat, no terminal handle | Live session | `runId: null` | `run_required` | Skipped |
+| New Orca shell with its own handle | Absent | `runId: null` | `run_required` | Success |
+| Clean process with that shell’s `--from` or `--terminal` for peek | Absent | `runId: null` | `run_required` | Success |
+| Same explicit handle after close | Absent | `runId: null` | `run_required` | Success |
+
+After close the handle was absent from `terminal list`. `terminal show` reported `connected:false`, `writable:false` and `operator_close`. A successful read with a handle proves neither liveness nor write authority. No Run was bound or taken over. No mail was sent from the shell.
+
+### How the caller is selected
+
+Checked `agent-context --json`, the help for each wrapper, and the installed CLI modules below. These are observations of this build. Recheck them on upgrade.
+
+- **Managed session.** `orchestration/identity/terminal-identity.js` delegates to the runtime when a launched agent session supplies its own context. `session-caller-flags.js` checks explicit caller flags against that session. A copied `orca_session_id:…` is an address for a chat. Knowing it does not establish ownership.
+- **Terminal.** Otherwise the CLI considers an explicit handle and then `ORCA_TERMINAL_HANDLE`. A shell without either can reach `terminal.resolveActive` with `requireUnambiguous` through `terminals/terminal-selector.js`. A structured session without its own identity can refuse inference. The service must never depend on which workspace happens to be active.
+- **Sender versus target.** `orchestration/messages/message-send-handler.js` resolves `from` separately from `to`. A terminal handle, chat address, `run:`, `dispatch:`, bot or group can name a destination. None registers the service as a sender. No public service registration or claim command appeared in the CLI registry. Creating a Run already requires a caller. Orca’s internal background notifications do not provide a general sender API.
+- **One-way mail.** The bundled `orca-cli` guide says ordinary mail between agents requires no Task or Run. Use a terminal handle for a terminal agent and a session address for a chat. The current wrapper omits `--type`, so a direct send defaults to `status`. A receipt proves storage only. A terminal-only mailbox can lose mail on close. Waking a recipient for action would need a separate choice of message type.
+- **Chat input.** `agents/agent-send-wait.js` calls `agent.send` with the target ID, text and optional `now`. The runtime submits user input to that chat. This path has no orchestration `from` field. It cannot deliver terminal mail, reply to a mail ID or resolve a gate. Acceptance confirms admission only. In a disposable chat, `--now` left a structured question pending. A clean service send to a live chat still needs a separate test.
+- **Run and message scope.** `inbox --terminal run:R` and `gate-list --run R` select reads without binding the service. The runtime checks the original message for replies and the current Run and target task or gate for gate changes. Permission to send ordinary mail would not imply authority to answer a question or change another Run. Provider ask, reply and gate writes have only been tested against a stub CLI.
+
+### Options and next decision
+
+| Option | Benefit | Limit |
+| --- | --- | --- |
+| Keep chat input and named reads | No new process or session lifecycle | Cannot originate orchestration mail reliably |
+| Pass a stored terminal handle to `--from` | Small CLI change | Stale handles passed the read checks. A stored string cannot establish ownership. Reject this approach. |
+| Dedicated terminal helper | Runs the CLI in its own Orca launch context. No coordinator identity is shared. | Needs a visible terminal, explicit lifetime management and a tested mailbox. Plain shell writes are unproven. |
+| Dedicated managed agent or bot | Orca owns a real session that can receive replies | Adds model cost and an autonomous actor. Bot creation requires owner acceptance. It has no automatic authority over other Runs. |
+| Plugin worker | The documented host API can create terminals and launch agents | No documented mail sender API. `terminal.sendText` types input. The plugin service was unavailable in the tested runtime. |
+| Private runtime IPC | The installed server exposes `orchestration.callerShow`, `orchestration.sessionAddress` and `orchestration.send` | Caller inspection and address lookup do not issue identities. The send handler still resolves caller, pane and Run context. Private protocol and upgrade costs remain. No direct socket calls were made. |
+
+**Recommended next experiment, subject to operator approval.** Use a fresh disposable workspace, an explicitly named helper terminal and a disposable receiving agent. First send a single local status message from inside that terminal, without `--from`. Compare its receipt with the sender and body observed by the recipient. Check a reply to the helper separately. No production code or Run binding is needed for this test.
+
+If that exchange works, run a fixed helper command in the terminal. Pass typed requests over a private local socket and message bodies on stdin. Keep the terminal’s own context inside the helper. Never interpolate tool input into shell commands. Do not relay mail into a user chat by default.
+
+Close the terminal and restart the provider. Require a disconnected helper to fail before sending, even if a prior handle still resolves. Test a fresh helper after a runtime restart in an isolated profile. If a shell cannot own this exchange, keep the current tools and request a supported service identity upstream. A managed agent, automatic Run binding or a change to the sender model needs a separate decision.
 
 ## Event source comparison
 
