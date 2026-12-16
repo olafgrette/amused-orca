@@ -1,0 +1,17 @@
+[Unit]
+Description=Orca workspace notifications and AMuseD tools
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/amused-orca %E/amused-orca/config.toml
+WorkingDirectory=%h
+Environment=PATH=%h/.config/orca/cli/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=AMUSED_SOCKET=/run/amused/control.sock
+StateDirectory=amused-orca
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=default.target

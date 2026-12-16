@@ -1,0 +1,15 @@
+#!/bin/sh
+# Copy a previously verified release. Leave live activation to the operator.
+set -eu
+umask 077
+cd "$(dirname "$0")/.."
+config=${XDG_CONFIG_HOME:-"$HOME/.config"}
+state=${XDG_STATE_HOME:-"$HOME/.local/state"}/amused-orca
+bin="$HOME/.local/bin"
+test -x target/release/amused-orca
+mkdir -p "$bin" "$config/systemd/user" "$config/amused-orca" "$state"
+install -m 0755 target/release/amused-orca "$bin/amused-orca"
+install -m 0644 systemd/amused-orca.service "$config/systemd/user/amused-orca.service"
+if [ ! -e "$config/amused-orca/config.toml" ]; then
+    install -m 0600 config.example.toml "$config/amused-orca/config.toml"
+fi

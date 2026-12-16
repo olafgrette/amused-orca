@@ -1,0 +1,5 @@
+# Example only. Set the UUID of an existing Muse side chat before enabling delivery.
+default_session_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+poll_seconds = 15
+remind_seconds = 14400
+fuse_wakes_per_chat_hour = 30
