@@ -49,7 +49,7 @@ elif "slow" in args:
     result = {}
 elif "refuse" in args:
     print('sensitive fixture', file=sys.stderr)
-    print(json.dumps({'ok':False,'error':{'code':'no_active_sender_terminal','message':'sensitive fixture'}}))
+    print(json.dumps({'ok':False,'error':{'code':'agent_not_found','message':'sensitive fixture'}}))
     sys.exit(1)
 else:
     result = {'args':args,'body':body}
@@ -179,7 +179,21 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                 if self.process.returncode is not None:
                     self.fail((await self.process.stderr.read()).decode())
                 await asyncio.sleep(0.02)
-        self.assertEqual(len(self.registry.commands()), 19)
+        expected = {
+            "status",
+            "worktree.list",
+            "worktree.create",
+            "agents.list",
+            "agent.read",
+            "agent.send",
+            "agent.launch",
+            "alerts.list",
+            "subscriptions.list",
+            "subscribe",
+            "unsubscribe",
+            "ack",
+        }
+        self.assertEqual(set(self.registry.commands()), {"orca." + name for name in expected})
 
     async def stop(self):
         if self.process:
@@ -223,6 +237,11 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
             calls = [
                 ("agent.read", dict(agent_id="A", limit=5), ["agent", "read", "A", "--limit", "5"]),
                 ("agent.send", dict(agent_id="A", text="hi"), ["agent", "send", "A", "hi"]),
+                (
+                    "agent.send",
+                    dict(agent_id="A", text="2", steer=True),
+                    ["agent", "send", "A", "2", "--now"],
+                ),
                 (
                     "agent.send",
                     dict(agent_id="A", text="hi", steer=True),
@@ -272,56 +291,12 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                         "skip",
                     ],
                 ),
-                (
-                    "orchestration.inbox",
-                    dict(run_id="r", limit=2),
-                    ["orchestration", "inbox", "--terminal", "run:r", "--limit", "2"],
-                ),
-                (
-                    "orchestration.send",
-                    dict(to="term_x", subject="s", body="first\nsecond"),
-                    [
-                        "orchestration",
-                        "send",
-                        "--to",
-                        "term_x",
-                        "--subject",
-                        "s",
-                        "--body-file",
-                        "-",
-                    ],
-                ),
-                (
-                    "orchestration.ask",
-                    dict(run_id="r", question="?"),
-                    ["orchestration", "ask", "--to", "run:r", "--question", "?"],
-                ),
-                (
-                    "orchestration.reply",
-                    dict(message_id="m", body="ok"),
-                    ["orchestration", "reply", "--id", "m", "--body-file", "-"],
-                ),
-                (
-                    "orchestration.gate_list",
-                    dict(run_id="r"),
-                    ["orchestration", "gate-list", "--run", "r"],
-                ),
-                (
-                    "orchestration.gate_create",
-                    dict(task_id="t", question="?"),
-                    ["orchestration", "gate-create", "--task", "t", "--question", "?"],
-                ),
-                (
-                    "orchestration.gate_resolve",
-                    dict(gate_id="g", resolution="yes"),
-                    ["orchestration", "gate-resolve", "--id", "g", "--resolution", "yes"],
-                ),
             ]
             for name, args, expected in calls:
                 with self.subTest(command=name):
                     self.assertEqual(
                         await self.invoke(name, **args),
-                        dict(args=expected, body=args.get("body", "")),
+                        dict(args=expected, body=""),
                     )
             for name, args in [
                 ("subscribe", dict(worktree=TREE, session_id="invalid")),
@@ -334,8 +309,8 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                     await self.invoke(name, **args), {"error": {"code": "invalid_arguments"}}
                 )
             self.assertEqual(
-                await self.invoke("orchestration.reply", message_id="refuse", body="reply"),
-                {"error": {"code": "no_active_sender_terminal"}},
+                await self.invoke("agent.read", agent_id="refuse"),
+                {"error": {"code": "not_found"}},
             )
             self.assertEqual(
                 await self.invoke("agent.send", agent_id="A", text="slow", timeout_ms=100),

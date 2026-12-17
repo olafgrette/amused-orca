@@ -124,48 +124,6 @@ static CATALOG: LazyLock<ProviderDescription> = LazyLock::new(|| {
         "repo_id name base",
         "timeout_ms",
     );
-    add(
-        "orchestration.inbox",
-        "Read Run mail without consuming it.",
-        "run_id",
-        "limit timeout_ms",
-    );
-    add(
-        "orchestration.send",
-        "Send mail to an Orca address.",
-        "to subject body",
-        "timeout_ms",
-    );
-    add(
-        "orchestration.ask",
-        "Ask a coordinator. Requires an Orca sender identity.",
-        "run_id question",
-        "timeout_ms",
-    );
-    add(
-        "orchestration.reply",
-        "Reply to mail. Requires an Orca sender identity.",
-        "message_id body",
-        "timeout_ms",
-    );
-    add(
-        "orchestration.gate_list",
-        "List decision gates in a Run.",
-        "run_id",
-        "timeout_ms",
-    );
-    add(
-        "orchestration.gate_create",
-        "Create a decision gate. Requires an Orca sender identity.",
-        "task_id question",
-        "timeout_ms",
-    );
-    add(
-        "orchestration.gate_resolve",
-        "Resolve a decision gate. Requires an Orca sender identity.",
-        "gate_id resolution",
-        "timeout_ms",
-    );
     catalog
 });
 
@@ -191,7 +149,7 @@ fn validate(command: &str, args: &Value) -> Result<()> {
                 !s.trim().is_empty()
                     && s.len() <= 65536
                     && !s.contains('\0')
-                    && (k == "body" || !s.starts_with('-'))
+                    && !s.starts_with('-')
                     && match k.as_str() {
                         "worktree" => s.starts_with("identity:") && s.len() > 9,
                         "session_id" => canonical(s),
@@ -258,11 +216,11 @@ fn fits(v: &Value) -> bool {
 
 async fn fresh_view(list: bool) -> Result<View> {
     let listing = if list {
-        Listing::parse(&cli::run(cli::LIST, None).await?)?
+        Listing::parse(&cli::run(cli::LIST).await?)?
     } else {
         Listing::default()
     };
-    View::parse(&cli::run(cli::PS, None).await?, &listing)
+    View::parse(&cli::run(cli::PS).await?, &listing)
 }
 
 async fn execute(app: &App, chat: &impl Chat, name: &str, a: &Value) -> Result<Value> {
@@ -272,7 +230,7 @@ async fn execute(app: &App, chat: &impl Chat, name: &str, a: &Value) -> Result<V
     let default = &app.cfg.default_session_id;
     match name {
         "orca.status" => {
-            let v = cli::run(&["status"], None).await?;
+            let v = cli::run(&["status"]).await?;
             let store = app.store();
             Ok(
                 json!({"runtime":v["runtime"]["state"],"reachable":v["runtime"]["reachable"],
@@ -379,7 +337,6 @@ async fn execute(app: &App, chat: &impl Chat, name: &str, a: &Value) -> Result<V
 async fn wrapper(name: &str, a: &Value) -> Result<Value> {
     let s = |k: &str| a[k].as_str().expect("validated string");
     let limit = a["limit"].as_u64().unwrap_or(20).to_string();
-    let run = a["run_id"].as_str().map(|id| format!("run:{id}"));
     let repo = a["repo_id"].as_str().map(|id| format!("id:{id}"));
     let args = match name {
         "orca.agent.read" => vec!["agent", "read", s("agent_id"), "--limit", &limit],
@@ -424,60 +381,9 @@ async fn wrapper(name: &str, a: &Value) -> Result<Value> {
             "--setup",
             "skip",
         ],
-        "orca.orchestration.inbox" => vec![
-            "orchestration",
-            "inbox",
-            "--terminal",
-            run.as_deref().unwrap(),
-            "--limit",
-            &limit,
-        ],
-        "orca.orchestration.send" => vec![
-            "orchestration",
-            "send",
-            "--to",
-            s("to"),
-            "--subject",
-            s("subject"),
-            "--body-file",
-            "-",
-        ],
-        "orca.orchestration.ask" => vec![
-            "orchestration",
-            "ask",
-            "--to",
-            run.as_deref().unwrap(),
-            "--question",
-            s("question"),
-        ],
-        "orca.orchestration.reply" => vec![
-            "orchestration",
-            "reply",
-            "--id",
-            s("message_id"),
-            "--body-file",
-            "-",
-        ],
-        "orca.orchestration.gate_list" => vec!["orchestration", "gate-list", "--run", s("run_id")],
-        "orca.orchestration.gate_create" => vec![
-            "orchestration",
-            "gate-create",
-            "--task",
-            s("task_id"),
-            "--question",
-            s("question"),
-        ],
-        "orca.orchestration.gate_resolve" => vec![
-            "orchestration",
-            "gate-resolve",
-            "--id",
-            s("gate_id"),
-            "--resolution",
-            s("resolution"),
-        ],
         _ => return Err("unknown_command"),
     };
-    let value = cli::run(&args, a["body"].as_str()).await?;
+    let value = cli::run(&args).await?;
     Ok(if value.is_object() {
         value
     } else {

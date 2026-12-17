@@ -383,6 +383,58 @@ async fn replace_move_reminder_and_unsubscribe() {
 }
 
 #[tokio::test]
+async fn ack_cancels_reminder_but_preserves_merged_subscription_snapshot() {
+    for all in [false, true] {
+        let (_dir, mut s) = fixture();
+        observe(&mut s, waiting(), NOW);
+        let original = code(&s);
+        s.pending.clear();
+        observe(&mut s, waiting(), NOW + FOUR_HOURS);
+        assert!(s.pending.values().next().unwrap().reminder);
+        assert_eq!(subscribe(&mut s, A), 1);
+        assert_eq!(s.pending.len(), 1);
+        let count = if all {
+            s.acknowledge(None, Some(A))
+        } else {
+            s.acknowledge(Some(&original), None)
+        };
+        assert_eq!(count.unwrap(), 1);
+        let app = App::new(s);
+        let mock = Mock::default();
+        let mut fuse = Fuse::default();
+        fuse.flush(&app, &mock, NOW + FOUR_HOURS).await.unwrap();
+        observe(&mut app.store(), waiting(), NOW + 2 * FOUR_HOURS);
+        fuse.flush(&app, &mock, NOW + 2 * FOUR_HOURS).await.unwrap();
+        let sent = mock.sent.borrow();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, A);
+        let rows = records(&sent[0].1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["code"], original);
+        assert_eq!(rows[0]["snapshot"], true);
+        assert_eq!(rows[0]["question"], "question?");
+        assert!(rows[0].get("reminder").is_none());
+    }
+}
+
+#[test]
+fn subscription_refreshes_queued_question_after_session_enrichment() {
+    let (_dir, mut s) = fixture();
+    let mut unidentified = waiting();
+    unidentified["agents"][0]["orcaSessionId"] = Value::Null;
+    observe(&mut s, unidentified.clone(), NOW);
+    s.pending.clear();
+    observe(&mut s, unidentified, NOW + FOUR_HOURS);
+    assert!(s.pending.values().next().unwrap().agent_id.is_none());
+    observe(&mut s, waiting(), NOW + FOUR_HOURS + 1);
+    assert_eq!(subscribe(&mut s, A), 1);
+    assert_eq!(s.pending.len(), 1);
+    let snapshot = s.pending.values().next().unwrap();
+    assert_eq!(snapshot.agent_id.as_deref(), Some("session-p"));
+    assert!(snapshot.snapshot && !snapshot.reminder);
+}
+
+#[tokio::test]
 async fn retries_preserve_route_until_chat_specific_failure() {
     let (_dir, mut s) = fixture();
     observe(&mut s, waiting(), NOW);

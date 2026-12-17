@@ -435,7 +435,15 @@ impl Store {
                     && n.kind == event.kind
                     && n.code == event.code
             }) {
-                existing.snapshot |= event.snapshot;
+                // Use the current snapshot, including any newly learned session.
+                // Only delivery flags carry over from a cancelable reminder.
+                if event.snapshot {
+                    *existing = Notice {
+                        deferred: existing.deferred,
+                        leaked: existing.leaked,
+                        ..event
+                    };
+                }
                 continue;
             }
             self.sequence += 1;

@@ -1,14 +1,10 @@
 use serde_json::Value;
 use std::{env, process::Stdio, time::Duration};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    process::Command,
-    time::timeout,
-};
+use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
 pub type Result<T> = std::result::Result<T, &'static str>;
 
-pub async fn run(args: &[&str], input: Option<&str>) -> Result<Value> {
+pub async fn run(args: &[&str]) -> Result<Value> {
     // Never inherit a coordinator's identity, terminal, or remote target.
     let mut command = Command::new("orca-ide");
     command.env_clear();
@@ -21,11 +17,7 @@ pub async fn run(args: &[&str], input: Option<&str>) -> Result<Value> {
         .args(args)
         .args(["--environment", "local", "--json"])
         .current_dir(env::var_os("HOME").ok_or("missing_home")?)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
@@ -33,28 +25,15 @@ pub async fn run(args: &[&str], input: Option<&str>) -> Result<Value> {
         .map_err(|_| "cli_unavailable")?;
     let mut out = Vec::new();
     let stdout = child.stdout.take().unwrap();
-    let stdin = child.stdin.take();
     const MAX: u64 = 16 * 1024 * 1024;
-    let write = async {
-        if let (Some(mut pipe), Some(text)) = (stdin, input) {
-            pipe.write_all(text.as_bytes())
-                .await
-                .map_err(|_| "input_failed")?;
-        }
-        Ok(())
-    };
-    let read = async {
-        stdout
-            .take(MAX + 1)
-            .read_to_end(&mut out)
-            .await
-            .map_err(|_| "read_failed")?;
-        if out.len() as u64 > MAX {
-            return Err("too_large");
-        }
-        Ok(())
-    };
-    tokio::try_join!(read, write)?;
+    stdout
+        .take(MAX + 1)
+        .read_to_end(&mut out)
+        .await
+        .map_err(|_| "read_failed")?;
+    if out.len() as u64 > MAX {
+        return Err("too_large");
+    }
     let status = child.wait().await.map_err(|_| "cli_failed")?;
     let mut v: Value = serde_json::from_slice(&out).map_err(|_| "invalid_response")?;
     if !status.success() || v["ok"] != true {
@@ -62,7 +41,6 @@ pub async fn run(args: &[&str], input: Option<&str>) -> Result<Value> {
             Some("runtime_unavailable" | "runtime_timeout" | "runtime_not_running") => {
                 "unreachable"
             }
-            Some("no_active_sender_terminal") => "no_active_sender_terminal",
             Some("runtime_access_denied") => "runtime_access_denied",
             Some("not_found" | "agent_not_found" | "worktree_not_found") => "not_found",
             Some("invalid_arguments" | "invalid_argument") => "invalid_arguments",
@@ -76,7 +54,7 @@ pub async fn run(args: &[&str], input: Option<&str>) -> Result<Value> {
 }
 
 pub async fn read(args: &[&str]) -> Result<Value> {
-    timeout(Duration::from_secs(5), run(args, None))
+    timeout(Duration::from_secs(5), run(args))
         .await
         .map_err(|_| "unreachable")?
 }

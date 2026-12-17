@@ -1,6 +1,6 @@
 # amused-orca
 
-A Rust provider samples local Orca worktrees every 15 seconds and exposes [19 tools](DESIGN.md#direct-tools) through AMuseD. It sends coordinator alerts to a configured Muse side chat. A subscription redirects one worktree to another side chat. If that chat disappears, the provider deletes the route and sends the records **including question excerpts** to the default chat. Runtime health always goes to the default chat. Transport retries may produce duplicates.
+A Rust provider samples local Orca worktrees every 15 seconds and exposes [12 tools](DESIGN.md#direct-tools) through AMuseD. It sends coordinator alerts to a configured Muse side chat. A subscription redirects one worktree to another side chat. If that chat disappears, the provider deletes the route and sends the records **including question excerpts** to the default chat. Runtime health always goes to the default chat. Transport retries may produce duplicates.
 
 See the [design](DESIGN.md) for detection limits and routing, and the [Muse skill](skills/amused-orca/SKILL.md) for handling wakes. Replace the example UUID in your private configuration before enabling delivery.
 
@@ -14,11 +14,10 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --release --locked
 python3 -B tests/acceptance.py -v
-python3 -B -m unittest -v
 shellcheck scripts/install-user
 ```
 
-Run the acceptance suite in a Python 3.12+ environment with AMuseD installed. Tests launch the release binary against a temporary Unix broker, fake Muse and a PATH containing only the fixture CLI. They exercise all 19 tools without contacting the installed service, real agents or chats. The last Python command runs the older probe’s synthetic tests.
+Run the acceptance suite in a Python 3.12+ environment with AMuseD installed. Tests launch the release binary against a temporary Unix broker, fake Muse and a PATH containing only the fixture CLI. They verify the exact 12-tool catalog and exercise each tool without contacting the installed service, real agents or chats.
 
 To check the unit before installing, substitute the local build for the future executable in a disposable copy.
 
@@ -42,7 +41,7 @@ target/release/amused-orca --alerts config.example.toml
 
 Shadow reads the real local workspace graph and stores the baseline and open alerts. It prints counts and never connects to a broker. The offline `--alerts` command prints private data including bounded question previews. Keep output local. `--ack CODE CONFIG` marks one open code in that directory. All modes take the same lock. Stop the running instance first.
 
-For an in-memory, counts-only check without SQLite, run `python3 -B spike.py --samples 5 --interval 15`. This [original probe](DESIGN.md#dry-run-results) compares both lists every tick and counts an orphan after two observations. The provider uses ps every tick, list on startup, every fourth tick thereafter and on demand, and promotes orphans immediately on a complete view.
+Use shadow for a dry run of the production sampler. It reads `worktree ps` every tick and `agent list` on startup and every fourth tick. A complete view promotes orphans immediately.
 
 ## Deploy runbook
 
@@ -50,7 +49,7 @@ Run the user steps as the Orca login. Confirm the destination, grants, skill pat
 
 ### 1. Stage the user files
 
-The [installer](scripts/install-user) copies the release and [user unit](systemd/amused-orca.service), preserves an existing config and leaves activation to the operator. Stop the unit first on upgrades. The user manager and shell must agree on XDG directories. Default paths follow.
+For an existing installation, follow [Upgrade a running provider](#upgrade-a-running-provider) before stopping or replacing anything. For a first installation, the [installer](scripts/install-user) copies the release and [user unit](systemd/amused-orca.service), preserves an existing config and leaves activation to the operator. The user manager and shell must agree on XDG directories. Default paths follow.
 
 ```sh
 scripts/install-user
@@ -142,16 +141,19 @@ PY
 STATE_DIRECTORY="$trial" "$binary" "$trial/test.toml"
 ```
 
-In another shell check the catalog after registration and again after production starts. Allow time for the gadget reconnect. Expect 19 local names, the same acknowledged names and synchronization. If unavailable, check `catalog.rejected`, the account grant and an older claimant. The first claimant owns a name.
+In another shell check the catalog after registration and again after production starts. Allow time for the gadget reconnect. Expect exactly the 12 [documented commands](DESIGN.md#direct-tools) on both sides and synchronization. If unavailable, check `catalog.rejected`, the account grant and an older claimant. The first claimant owns a name.
 
 ```sh
 amused status | jq -e '
   .catalog | (.local | map(select(startswith("orca."))) | sort) as $local |
   (.acknowledged | map(select(startswith("orca."))) | sort) as $acked |
-  .synchronized and ($local | length == 19) and $local == $acked'
+  (["status","worktree.list","worktree.create","agents.list","agent.read",
+    "agent.send","agent.launch","alerts.list","subscriptions.list","subscribe",
+    "unsubscribe","ack"] | map("orca." + .) | sort) as $expected |
+  .synchronized and $local == $expected and $acked == $expected'
 ```
 
-Have the Muse agent call `orca.status` and `orca.worktree.list`. Compare a naturally occurring alert with Orca. Verify that the agent checks state and stays silent on resolution. Stop the foreground trial with Ctrl-C. Keep trial state separate. A standalone process had no implicit Orca sender during [identity checks](DESIGN.md#orchestration-identity). Named inbox and gate reads may work. Ask, reply, send and gate writes can return `no_active_sender_terminal`. Verify mutations only in an authorized disposable Run.
+Have the Muse agent call `orca.status` and `orca.worktree.list`. Compare a naturally occurring alert with Orca. Verify that the agent checks state and stays silent on resolution. Stop the foreground trial with Ctrl-C. Keep trial state separate. Use `orca.agent.send` for chat input, including an explicitly chosen text option. Verify the result with `orca.agent.read`. A native dialog can remain pending after text is accepted.
 
 ### 5. Transfer acks and cut over
 
@@ -173,7 +175,15 @@ journalctl --user -u amused-orca.service -n 30 --no-pager
 
 For an approved worktree override, use `orca.subscribe` with the exact selector and explicit UUID. Check `orca.subscriptions.list`. A bad subscription falls back to monitoring with an inline note. Tool timeouts can leave writes completed. Inspect current state before repeating them.
 
-### Rollback
+### Upgrade a running provider
+
+Keep the current binary and download a private backup of the installed skill before replacing either. Back up the live database to a private directory with the SQLite backup API, including committed WAL changes. Verify the new release against an isolated broker. Stage the binary alongside the installed file for an atomic rename. The unit and config can stay in place for a binary-only upgrade.
+
+Use a quiet window. Pause routing changes and ask the gadget caller to check `orca.status` for a recent, ready sample with `pending:0`. Pending includes in-flight, retry and fuse-delayed notices. Defer the restart if the queue cannot be verified empty. Recheck if the sample or routes change. Do not start a second live instance. The queue is in memory and the old process cannot drain it on shutdown.
+
+After replacement, restart the user unit, check the exact catalog above and verify a new wake in an approved test destination. Upload the matching skill with `--overwrite` only after confirming the installed copy is the expected predecessor. Download it again and compare bytes. If verification fails, drain the queue again before restoring the previous binary and skill, then restart and verify the previous catalog. Keep current SQLite state so a rollback preserves new acknowledgements. Only use the saved database if the prior release cannot read current state. In that case preserve both copies and reconcile later route and ack changes before resuming.
+
+### Rollback a first installation
 
 Stop production and verify the names disappear from the catalog. Preserve SQLite and the previous ledger. Map any new acks back by current fingerprint before resuming the old monitor. If this deployment added the grant, use the function in step 2 with `change_orca_namespace remove` under the same administrative approval. Leave other grants intact.
 
