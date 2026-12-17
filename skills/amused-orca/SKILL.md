@@ -27,10 +27,17 @@ Use the tools below when the operator requests an action. Check the exact target
 | --- | --- |
 | `orca.agents.list` | Optional `worktree` and `workers:true`. Copy `agent_id`, never a pane key. A terminal can lack a session ID. |
 | `orca.agent.read` | `agent_id` and optional `limit` of 1–100 recent entries. |
-| `orca.agent.send` | Chat `agent_id` and `text`. Default queues. Use `steer:true` for input during the running turn. |
+| `orca.agent.send` | Chat `agent_id`, `text` and optional `steer`. Follow the delivery rules below. |
 | `orca.agent.launch` | Existing `worktree`, `agent`, optional `prompt`, `model`, `effort`, `surface` (chat or terminal). Inspect actual surface. |
 | `orca.worktree.create` | Bare `repo_id`, `name`, `base`. Creates a separate checkout, skips setup and launches no agent. |
 
-For an option prompt, check the current question and choices with `orca.agent.read`. Send the operator’s selected option as text to that chat. Read again to verify the agent acted on it. Orca may accept text while a native choice dialog remains open. If that happens, report the pending choice to the operator and avoid repeating the send.
+### Sending to a coordinator
+
+- Use `steer:true` on `orca.agent.send` to answer a coordinator’s question or send a correction mid-turn. Default delivery queues the message behind the running turn.
+- Use the default queue only for a fresh brief to an idle or done agent.
+- A waiting agent with no running turn can return `admitted_queued` even with `steer:true`. The message is queued. Verify with `orca.agent.read` before considering another send. A receipt alone does not prove the coordinator acted.
+- If read or send returns `session_not_found`, refresh `orca.agents.list` and verify the intended coordinator’s current ID. Do not retry the stale ID.
+
+For an option prompt, check the current question and choices with `orca.agent.read`. Send the operator’s selected option as text with `steer:true`. Read again to verify the agent acted on it. Orca may accept text while a native choice dialog remains open. If that happens, report the pending choice to the operator and avoid repeating the send.
 
 Long calls take optional `timeout_ms` up to 120000, subject to the gadget deadline. Errors have an `error.code`.

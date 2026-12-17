@@ -89,6 +89,11 @@ impl Listing {
         }
         Ok(list)
     }
+
+    pub fn contains_session(&self, id: &str) -> bool {
+        let id = id.strip_prefix("orca_session_id:").unwrap_or(id);
+        self.0.values().any(|a| a.session.as_deref() == Some(id))
+    }
 }
 
 pub fn clean(s: &str, limit: usize) -> String {

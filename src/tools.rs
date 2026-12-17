@@ -336,6 +336,13 @@ async fn execute(app: &App, chat: &impl Chat, name: &str, a: &Value) -> Result<V
 
 async fn wrapper(name: &str, a: &Value) -> Result<Value> {
     let s = |k: &str| a[k].as_str().expect("validated string");
+    // Orca can retain a location, history and even admit input after a
+    // workspace disappears. Check current membership on every request.
+    if matches!(name, "orca.agent.read" | "orca.agent.send")
+        && !Listing::parse(&cli::run(cli::LIST).await?)?.contains_session(s("agent_id"))
+    {
+        return Err("session_not_found");
+    }
     let limit = a["limit"].as_u64().unwrap_or(20).to_string();
     let repo = a["repo_id"].as_str().map(|id| format!("id:{id}"));
     let args = match name {

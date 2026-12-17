@@ -119,7 +119,11 @@ The provider accepts typed arguments. Four invocation slots are shared across th
 | `orca.agent.launch` | `{"worktree":"identity:K","agent":"codex","prompt":"…","timeout_ms":30000}` | Optional surface, model and effort. Return actual launch result. |
 | `orca.worktree.create` | `{"repo_id":"P","name":"demo","base":"master","timeout_ms":30000}` | Return the created worktree result |
 
-`A` is an Orca session ID. `S` and `D` stand for a side-chat UUID and the default UUID. To answer a choice by text, send the selected option (for example, “Use the existing branch”). Use `orca.agent.read` to verify how the agent handled it. In a prior test, Orca accepted `--now` input and the native structured question remained pending. A send receipt confirms text acceptance only.
+`A` is an Orca session ID. `S` and `D` stand for a side-chat UUID and the default UUID.
+
+Before reading, queueing or steering, check a fresh local `agent list`. Return `session_not_found` for an absent ID even if Orca retains its history or location. This also excludes sleeping agents absent from the list. An incomplete list blocks the command. The check and the command are separate operations, so the target can still close between them.
+
+To answer a choice by text, send the selected option (for example, “Use the existing branch”). Use `orca.agent.read` to verify how the agent handled it. In a prior test, Orca accepted `--now` input and the native structured question remained pending. A send receipt confirms text acceptance only.
 
 ## Acceptance tests for the provider
 

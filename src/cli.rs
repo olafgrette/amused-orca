@@ -42,7 +42,8 @@ pub async fn run(args: &[&str]) -> Result<Value> {
                 "unreachable"
             }
             Some("runtime_access_denied") => "runtime_access_denied",
-            Some("not_found" | "agent_not_found" | "worktree_not_found") => "not_found",
+            Some("agent_unknown" | "agent_not_found") => "session_not_found",
+            Some("not_found" | "worktree_not_found") => "not_found",
             Some("invalid_arguments" | "invalid_argument") => "invalid_arguments",
             _ => "cli_failed",
         });

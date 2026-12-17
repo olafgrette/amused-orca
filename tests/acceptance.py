@@ -44,12 +44,17 @@ elif cmd == "status":
     result = {'app':{'desktopWindowStatus':'blocked'},'runtime':{'state':'ready','reachable':True}}
 elif cmd == "worktree list":
     result = json.loads(Path('ps').read_text())
+elif cmd == "agent send" and args[2] == "stale":
+    result = {"status":"admitted_submitted"}
+elif cmd == "agent read" and args[2] == "stale":
+    result = {"entries":["old history"]}
 elif "slow" in args:
     time.sleep(5)
     result = {}
 elif "refuse" in args:
     print('sensitive fixture', file=sys.stderr)
-    print(json.dumps({'ok':False,'error':{'code':'agent_not_found','message':'sensitive fixture'}}))
+    code = "agent_unknown" if cmd == "agent send" else "agent_not_found"
+    print(json.dumps({'ok':False,'error':{'code':code,'message':'sensitive fixture'}}))
     sys.exit(1)
 else:
     result = {'args':args,'body':body}
@@ -309,14 +314,53 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                     await self.invoke(name, **args), {"error": {"code": "invalid_arguments"}}
                 )
             self.assertEqual(
-                await self.invoke("agent.read", agent_id="refuse"),
-                {"error": {"code": "not_found"}},
-            )
-            self.assertEqual(
                 await self.invoke("agent.send", agent_id="A", text="slow", timeout_ms=100),
                 {"error": {"code": "timeout"}},
             )
             self.assertEqual(await self.invoke("ack", code=alert["code"]), {"acknowledged": 1})
+
+    async def test_current_session_required_before_read_queue_or_steer(self):
+        async with self.broker():
+            await self.start()
+            await self.wake()
+            # The sampled view still knows A. Only a different local session
+            # and a remote namesake remain in the current listing.
+            current = dict(self.agent, orcaSessionId="A2")
+            remote = dict(self.agent, hostId="remote")
+            self.write("agents", dict(self.agents, agents=[current, remote]))
+            for name, args in [
+                ("agent.send", dict(agent_id="stale", text="hi")),
+                ("agent.send", dict(agent_id="stale", text="hi", steer=True)),
+                ("agent.read", dict(agent_id="stale")),
+                ("agent.send", dict(agent_id="A", text="hi")),
+                ("agent.read", dict(agent_id="orca_session_id:A")),
+            ]:
+                with self.subTest(command=name, args=args):
+                    self.assertEqual(
+                        await self.invoke(name, **args), {"error": {"code": "session_not_found"}}
+                    )
+            self.write("agents", dict(self.agents, truncated=True))
+            self.assertEqual(
+                await self.invoke("agent.send", agent_id="A", text="hi", steer=True),
+                {"error": {"code": "incomplete_snapshot"}},
+            )
+            calls = [json.loads(line)[:2] for line in (self.dir / "calls").read_text().splitlines()]
+            self.assertNotIn(["agent", "send"], calls)
+            self.assertNotIn(["agent", "read"], calls)
+
+            self.write("agents", dict(self.agents, agents=[current]))
+            result = await self.invoke("agent.read", agent_id="orca_session_id:A2")
+            self.assertEqual(result["args"], ["agent", "read", "orca_session_id:A2", "--limit", "20"])
+            # A session can disappear between the list and the command.
+            self.write("agents", dict(self.agents, agents=[dict(current, orcaSessionId="refuse")]))
+            self.assertEqual(
+                await self.invoke("agent.read", agent_id="refuse"),
+                {"error": {"code": "session_not_found"}},
+            )
+            self.assertEqual(
+                await self.invoke("agent.send", agent_id="refuse", text="hi"),
+                {"error": {"code": "session_not_found"}},
+            )
 
     async def test_exclusive_routing_and_dead_chat(self):
         async with self.broker():
