@@ -119,6 +119,52 @@ fn invalid_views_cannot_promote_orphans() {
 }
 
 #[test]
+fn native_folder_participates_only_in_the_pane_graph() {
+    let folder = json!({
+        "hostId":"local", "workspaceKind":"folder-workspace", "worktreeId":"folder:f",
+        "agents":[agent("parent", "waiting", None)]
+    });
+    let git = tree("t", vec![agent("child", "blocked", Some("parent"))]);
+    let mut ps = page(vec![git, folder]);
+    let view = parse(&ps);
+    assert_eq!(view.trees.len(), 1);
+    let id = view.resolve("identity:t").unwrap();
+    assert!(view.trees[id].agents["child"].worker);
+    let (_dir, mut store) = fixture();
+    store.observe(view, None, NOW).unwrap();
+    assert!(store.pending.is_empty());
+
+    for invalid in [
+        agent("child", "done", None),
+        agent("parent", "done", Some("child")),
+    ] {
+        let mut bad = ps.clone();
+        bad["worktrees"][1]["agents"][0] = invalid;
+        assert!(View::parse(&bad, &Listing::default()).is_err());
+    }
+    ps["worktrees"][1]["agents"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("parentPaneKey");
+    assert!(View::parse(&ps, &Listing::default()).is_err());
+}
+
+#[test]
+fn only_explicit_native_folders_may_lack_git_identity() {
+    for (kind, id) in [
+        ("git", "t"),
+        ("git", "folder:f"),
+        ("folder-workspace", "t"),
+        ("folder-workspace", "folder:"),
+    ] {
+        let mut row = tree(id, vec![]);
+        row["workspaceKind"] = json!(kind);
+        row.as_object_mut().unwrap().remove("identity");
+        assert!(View::parse(&page(vec![row]), &Listing::default()).is_err());
+    }
+}
+
+#[test]
 fn enrich_only_matching_panes_and_reject_partial_pages_or_timestamp_drift() {
     let mut page = page(vec![waiting()]);
     let mut list = json!({"truncated":false, "hostScope":page["hostScope"],"agents":[

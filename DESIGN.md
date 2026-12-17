@@ -32,7 +32,9 @@ Run `worktree ps` every tick. Refresh `agent list` every fourth tick and on dema
 
 Before diffing, check command success, schema, installation, local host coverage, truncation, ps row count, unique panes and valid parent links. Reject a partial view, including an incomplete list on a refresh tick. Keep the last good baseline and freeze reconciliation. Do not infer removals, orphans, finishes or recovery. Diff the next complete sample against the saved baseline.
 
-Index local panes across trees before filtering. A null `parentPaneKey` identifies a coordinator, including hand launches. A referenced parent absent from a complete view makes the orphan a coordinator immediately. A missing parent **field** is invalid. Use `mainAgent.state` when available, otherwise `state`. Attached workers never trigger wakes. Their activity counts only toward “nobody working”. Apply this rule in every chat. No event filters.
+Index local panes across workspaces before filtering. Native folders (`workspaceKind: folder-workspace`, `folder:` ID) appear in ps without a Git identity. Count them and validate their pane links so their workers in other worktrees stay attached. Only Git worktrees appear in the provider's lists, routes and wakes.
+
+A null `parentPaneKey` identifies a coordinator, including hand launches. A referenced parent absent from a complete view makes the orphan a coordinator immediately. A missing parent **field** is invalid. Use `mainAgent.state` when available, otherwise `state`. Attached workers never trigger wakes. Their activity counts only toward “nobody working”. Apply this rule in every chat. No event filters.
 
 SQLite stores three things.
 

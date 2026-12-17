@@ -154,19 +154,62 @@ fn timestamp(row: &Value, key: &str) -> Result<i64> {
         .ok_or(INVALID)
 }
 
+// Index every local pane before filtering. A Git worker's parent can be
+// in a native folder, which has no subscribable worktree identity.
+fn worker_panes<'a>(rows: &[&'a Value]) -> Result<BTreeSet<&'a str>> {
+    let mut parents = BTreeMap::new();
+    for row in rows {
+        for a in row["agents"].as_array().ok_or(INVALID)? {
+            let pane = text(a, "paneKey")?;
+            let parent = match a.get("parentPaneKey") {
+                Some(Value::Null) => None,
+                Some(_) => Some(text(a, "parentPaneKey")?),
+                None => return Err(INVALID),
+            };
+            if parents.insert(pane, parent).is_some() {
+                return Err(INVALID);
+            }
+        }
+    }
+    let mut workers = BTreeSet::new();
+    for (&pane, &direct) in &parents {
+        if direct.is_some_and(|p| parents.contains_key(p)) {
+            workers.insert(pane);
+        }
+        let mut parent = direct;
+        let mut seen = BTreeSet::new();
+        while let Some(p) = parent {
+            if !seen.insert(p) {
+                return Err(INVALID);
+            }
+            parent = parents.get(p).copied().flatten();
+        }
+    }
+    Ok(workers)
+}
+
 impl View {
     pub fn parse(ps: &Value, listing: &Listing) -> Result<Self> {
         let installation = text(ps, "installationId")?.to_owned();
         let mut trees = BTreeMap::new();
         let mut selectors = BTreeSet::new();
-        let mut parents = BTreeMap::new();
-        for row in rows(ps, "worktrees")? {
+        let workspaces = rows(ps, "worktrees")?;
+        let workers = worker_panes(&workspaces)?;
+        for row in workspaces {
+            let worktree = text(row, "worktreeId")?;
+            if row["workspaceKind"] == "folder-workspace"
+                && worktree
+                    .strip_prefix("folder:")
+                    .is_some_and(|id| !id.is_empty())
+                && row["identity"].is_null()
+            {
+                continue;
+            }
             let id = identity(&installation, row)?;
             let selector = format!("identity:{}", text(&row["identity"], "key")?);
             if !selectors.insert(selector.clone()) || trees.contains_key(&id) {
                 return Err(INVALID);
             }
-            let worktree = text(row, "worktreeId")?;
             let mut tree = Tree {
                 label: clean(text(row, "displayName")?, 128),
                 repo_id: row["repoId"].as_str().map(str::to_owned),
@@ -179,14 +222,6 @@ impl View {
             };
             for a in row["agents"].as_array().ok_or(INVALID)? {
                 let pane = text(a, "paneKey")?;
-                let parent = match a.get("parentPaneKey") {
-                    Some(Value::Null) => None,
-                    Some(_) => Some(text(a, "parentPaneKey")?),
-                    None => return Err(INVALID),
-                };
-                if parents.insert(pane, parent).is_some() {
-                    return Err(INVALID);
-                }
                 let main = a.get("mainAgent").filter(|m| !m.is_null()).unwrap_or(a);
                 let current = state(main)?;
                 tree.working |= state(a)? == "working" || current == "working";
@@ -221,7 +256,7 @@ impl View {
                         state: current.into(),
                         started: timestamp(main, "stateStartedAt")?,
                         updated,
-                        worker: false,
+                        worker: workers.contains(pane),
                         question: preview.map(|s| clean(s, 256)),
                         digest: preview.map(|s| {
                             format!("{:x}", Sha256::digest(s.replace("\r\n", "\n").as_bytes()))
@@ -230,20 +265,6 @@ impl View {
                 );
             }
             trees.insert(id, tree);
-        }
-        // A parent may be in another workspace. A broken cycle is not an orphan.
-        for tree in trees.values_mut() {
-            for (pane, a) in &mut tree.agents {
-                let mut parent = parents[pane.as_str()];
-                a.worker = parent.is_some_and(|p| parents.contains_key(p));
-                let mut seen = BTreeSet::new();
-                while let Some(p) = parent {
-                    if !seen.insert(p) {
-                        return Err(INVALID);
-                    }
-                    parent = parents.get(p).copied().flatten();
-                }
-            }
         }
         Ok(Self {
             installation,
